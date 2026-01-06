@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Forca Online - Pro</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <audio id="bgm" loop>
+        <source src="fundomsc.mp3" type="audio/mpeg">
+    </audio>
+
+    <div id="screen-login" class="container">
+        <h2>FORCA MULTIPLAYER</h2>
+        <input type="text" id="username" placeholder="Seu apelido...">
+        <button onclick="enterLobby()">ENTRAR</button>
+    </div>
+
+    <div id="screen-rooms" class="container hidden">
+        <h3>ESCOLHA UMA SALA</h3>
+        <div id="rooms-container"></div>
+        <button onclick="location.reload()" class="btn-exit" style="margin-top: 20px;">SAIR DO JOGO</button>
+    </div>
+
+    <div id="screen-lobby" class="container hidden">
+        <h3 id="room-name">Sala</h3>
+        <div id="round-indicator" style="font-size: 12px; color: #ffa502; margin-bottom: 10px;">RODADA: 1/5</div>
+        <div id="player-list" class="player-list"></div>
+        <p id="wait-msg" style="font-size: 14px; color: #aaa;">Aguardando...</p>
+        <button id="btn-start" class="hidden" onclick="requestStart()" style="color: #2ed573; border-color: #2ed573;">COMEÇAR PARTIDA</button>
+        <button class="btn-exit" onclick="leaveRoom()">SAIR DA SALA</button>
+    </div>
+
+    <div id="screen-master" class="container hidden">
+        <h3 style="color: #ffa502;">VOCÊ É O MESTRE</h3>
+        <p style="font-size: 14px;">Defina a palavra secreta:</p>
+        <input type="text" id="word-input" placeholder="PALAVRA (Ex: CAVALO)">
+        <input type="text" id="hint-input" placeholder="DICA (Ex: ANIMAL)">
+        <button onclick="sendWord()">LANÇAR DESAFIO</button>
+    </div>
+
+    <div id="screen-game" class="container hidden">
+        <div id="game-info" style="font-size: 12px; color: #888; margin-bottom: 10px;"></div>
+        <div id="hint-display" style="color: #ffa502; font-weight: bold;">DICA: <span></span></div>
+        <div id="word-display">_ _ _ _</div>
+        <div class="keyboard" id="keyboard"></div>
+        <div style="margin-top: 15px;">
+            <input type="text" id="full-guess" placeholder="Sabe a palavra?">
+            <button onclick="guessFull()">CHUTAR PALAVRA</button>
+        </div>
+        <button class="btn-exit" onclick="leaveRoom()" style="margin-top: 15px;">DESISTIR</button>
+    </div>
+
+    <div id="screen-end" class="container hidden">
+        <div id="end-result" class="end-anim"></div>
+        <div id="final-scores" style="margin: 20px 0;"></div>
+        <button onclick="leaveRoom()" style="background: #2ed573; color: #fff;">VOLTAR ÀS SALAS</button>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js";
+        import { getDatabase, ref, set, onValue, update, remove, onDisconnect, push } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyBJNk89H5ZOxjhUEtTDFNB3yXGtTftiPW4",
+            authDomain: "forca-esnor.firebaseapp.com",
+            databaseURL: "https://forca-esnor-default-rtdb.firebaseio.com",
+            projectId: "forca-esnor",
+            storageBucket: "forca-esnor.firebasestorage.app",
+            messagingSenderId: "340662323648",
+            appId: "1:340662323648:web:be1ec511dd78ccd4082025"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const audio = document.getElementById('bgm');
+
+        let myName = "", myRoom = null, myUid = null;
+
+        window.enterLobby = () => {
+            myName = document.getElementById('username').value.trim();
+            if(!myName) return alert("Digite um nome!");
+            audio.volume = 0.02; // Volume muito baixo
+            audio.play().catch(() => console.log("Interação necessária para áudio"));
+            showScreen('screen-rooms');
+            listenRooms();
+        };
+
+        function listenRooms() {
+            onValue(ref(db, 'rooms/'), (snap) => {
+                const container = document.getElementById('rooms-container');
+                container.innerHTML = "";
+                for(let i=1; i<=2; i++){
+                    const players = snap.val()?.[`sala${i}`]?.players || {};
+                    const count = Object.keys(players).length;
+                    container.innerHTML += `<button onclick="joinRoom(${i})" ${count>=5?'disabled':''}>SALA ${i} (${count}/5 ONLINE)</button>`;
+                }
+            });
+        }
+
+        window.joinRoom = (id) => {
+            myRoom = `sala${id}`;
+            const pRef = push(ref(db, `rooms/${myRoom}/players`));
+            myUid = pRef.key;
+            set(pRef, { name: myName, id: myUid, score: 0 });
+            onDisconnect(pRef).remove();
+            document.getElementById('room-name').innerText = `SALA ${id}`;
+            showScreen('screen-lobby');
+            monitorGame();
+        };
+
+        function monitorGame() {
+            onValue(ref(db, `rooms/${myRoom}`), (snap) => {
+                const data = snap.val(); if(!data) return;
+                const players = Object.values(data.players || {});
+                
+                // Atualiza Placar e Lista
+                const listEl = document.getElementById('player-list');
+                listEl.innerHTML = players.sort((a,b)=>b.score - a.score).map(p => `
+                    <div class="player-slot">
+                        <span>${p.id === data.master ? '👑' : '👤'} ${p.name}</span>
+                        <b>${p.score} pts</b>
+                    </div>
+                `).join('');
+
+                document.getElementById('round-indicator').innerText = `RODADA: ${data.round || 1}/5`;
+
+                // Controle de Telas e Áudio
+                if(data.status === 'playing') {
+                    audio.pause();
+                    showScreen('screen-game');
+                    renderBoard(data);
+                } else if(data.status === 'choosing') {
+                    audio.play();
+                    if(data.master === myUid) showScreen('screen-master');
+                    else {
+                        showScreen('screen-lobby');
+                        document.getElementById('wait-msg').innerText = "O Mestre está escolhendo a palavra...";
+                    }
+                } else if(data.status === 'finished') {
+                    audio.play();
+                    showFinalResult(players);
+                } else {
+                    audio.play();
+                    showScreen('screen-lobby');
+                    document.getElementById('wait-msg').innerText = "Aguardando início da partida...";
+                    if(players.length >= 2 && players[0].id === myUid) {
+                        document.getElementById('btn-start').classList.remove('hidden');
+                    }
+                }
+            });
+        }
+
+        window.requestStart = () => update(ref(db, `rooms/${myRoom}`), { status: 'choosing', master: myUid, round: 1 });
+
+        window.sendWord = () => {
+            const word = document.getElementById('word-input').value.toUpperCase().trim();
+            const hint = document.getElementById('hint-input').value.trim();
+            if(!word) return alert("Digite a palavra!");
+            update(ref(db, `rooms/${myRoom}`), { word, hint, guesses: "", status: 'playing' });
+        };
+
+        function renderBoard(data) {
+            document.querySelector('#hint-display span').innerText = data.hint || "Sem dica";
+            document.getElementById('game-info').innerText = (data.master === myUid) ? "Você é o Mestre! Os outros estão adivinhando." : "Sua vez de adivinhar!";
+            
+            const display = data.word.split('').map(l => data.guesses?.includes(l) ? l : "_").join(" ");
+            document.getElementById('word-display').innerText = display;
+
+            const kb = document.getElementById('keyboard');
+            kb.innerHTML = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split('').map(l => `
+                <button class="key ${data.guesses?.includes(l) ? 'used' : ''}" onclick="guessLetter('${l}')">${l}</button>
+            `).join('');
+
+            if(!display.includes("_") && data.word !== "") checkRoundEnd(data);
+        }
+
+        window.guessLetter = (l) => {
+            onValue(ref(db, `rooms/${myRoom}`), (snap) => {
+                const d = snap.val();
+                if(d.master === myUid || d.guesses?.includes(l)) return;
+                if(d.word.includes(l)) addPoints(1);
+                update(ref(db, `rooms/${myRoom}`), { guesses: (d.guesses || "") + l });
+            }, {onlyOnce: true});
+        };
+
+        window.guessFull = () => {
+            const chute = document.getElementById('full-guess').value.toUpperCase().trim();
+            onValue(ref(db, `rooms/${myRoom}`), (snap) => {
+                const d = snap.val();
+                if(chute === d.word) {
+                    addPoints(4);
+                    alert("ACERTOU! +4 PONTOS!");
+                    checkRoundEnd(d);
+                } else alert("Palavra errada!");
+            }, {onlyOnce: true});
+        };
+
+        function addPoints(pts) {
+            const pRef = ref(db, `rooms/${myRoom}/players/${myUid}/score`);
+            onValue(pRef, (snap) => {
+                const current = snap.val() || 0;
+                set(pRef, current + pts);
+            }, {onlyOnce: true});
+        }
+
+        function checkRoundEnd(data) {
+            const nextRound = (data.round || 1) + 1;
+            if(nextRound > 5) {
+                update(ref(db, `rooms/${myRoom}`), { status: 'finished' });
+            } else {
+                update(ref(db, `rooms/${myRoom}`), { status: 'choosing', master: myUid, round: nextRound, word: "" });
+            }
+        }
+
+        function showFinalResult(players) {
+            showScreen('screen-end');
+            const top = players.sort((a,b)=>b.score-a.score);
+            const winner = top[0];
+            document.getElementById('end-result').innerHTML = (winner.id === myUid) ? "VITÓRIA 🏆" : "DERROTA ☠️";
+            document.getElementById('final-scores').innerHTML = top.map(p => `<p>${p.name}: ${p.score} pts</p>`).join('');
+        }
+
+        window.leaveRoom = () => {
+            if(myRoom && myUid) {
+                remove(ref(db, `rooms/${myRoom}/players/${myUid}`)).then(() => {
+                    myRoom = null;
+                    myUid = null;
+                    showScreen('screen-rooms');
+                });
+            } else {
+                showScreen('screen-rooms');
+            }
+        };
+
+        function showScreen(id) {
+            document.querySelectorAll('.container').forEach(c => c.classList.add('hidden'));
+            document.getElementById(id).classList.remove('hidden');
+        }
+    </script>
+</body>
+</html>
